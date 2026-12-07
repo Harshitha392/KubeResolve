@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.vectorstore/
+.pytest_cache/
+.coverage
+docker-compose*.yml
+Dockerfile
+Makefile
+llm-prompts/

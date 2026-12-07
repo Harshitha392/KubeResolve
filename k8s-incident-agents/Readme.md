@@ -1,0 +1,167 @@
+# K8s Incident Agents
+
+A local Kubernetes incident diagnosis service built with FastAPI, LangGraph, Ollama, and Qdrant.
+
+The service classifies pod incidents, retrieves relevant runbook sections, and produces a structured remediation plan. Phase 2.5 hardens the monolithic pipeline before Kafka services are introduced in a later phase.
+
+## What It Includes
+
+- Rule-first incident classification with ordered keyword rules and Ollama JSON fallback
+- Qdrant server retrieval using Ollama embeddings
+- LangGraph pipeline: Classifier → Retriever → Planner
+- Runtime risk, confidence, and weak-retrieval safeguards
+- FastAPI endpoints and Swagger documentation
+- Unit tests that mock infrastructure and integration tests that require Docker services
+
+## Requirements
+
+- Python 3.11+
+- uv
+- Docker with Docker Compose
+- Ollama models: `llama3.1:8b` and `nomic-embed-text`
+
+## Setup
+
+```bash
+uv sync
+cp .env.example .env
+make up
+make pull-models
+make ingest
+make api
+```
+
+Docker Compose starts Ollama, Qdrant, and the API. The API is available at `http://localhost:8000`; Swagger is at `http://localhost:8000/docs`.
+
+## Configuration
+
+```dotenv
+OLLAMA_URL=http://localhost:11434
+CHAT_MODEL=llama3.1:8b
+EMBEDDING_MODEL=nomic-embed-text
+QDRANT_URL=http://localhost:6333
+RETRIEVAL_SKIP_THRESHOLD=0.40
+RETRIEVAL_WEAK_THRESHOLD=0.65
+```
+
+The threshold values are starting points measured through the eval set; they should not be treated as universal constants.
+
+## Docker Compose
+
+Compose runs Qdrant with `qdrant_data`, Ollama with `ollama_data`, healthchecks for both dependencies, and the uv-built API container. Missing Ollama models return an instruction to run `make pull-models`.
+
+## Run Commands
+
+```bash
+make up
+make pull-models
+make ingest
+make api
+make test
+make test-integration
+make eval
+```
+
+## API
+
+- `GET /health`
+- `POST /diagnose`
+- `POST /incident` compatibility endpoint
+
+`/incident` generates an incident ID when absent and builds the same `Incident` model used by `/diagnose`, so both endpoints execute one LangGraph code path.
+
+## Safety and Retrieval
+
+- Logs are escaped and wrapped in `<incident_logs>` delimiters.
+- Delimiters are a hint only; executable command risk is enforced in code.
+- Below `RETRIEVAL_SKIP_THRESHOLD`, the planner returns confidence `0.0` without calling Ollama.
+- Between skip and weak thresholds, Ollama may run but confidence is capped at `0.29`.
+- Shell metacharacters, malformed commands, and non-kubectl commands are not low risk.
+- Delete, drain, cordon, and taint operations are high risk.
+
+## Classification Order
+
+Rules run from most specific to least specific:
+
+1. ConfigMap, Secret, or `CreateContainerConfigError`
+2. OOMKilled
+3. ImagePullBackOff
+4. Readiness probe failure
+5. FailedScheduling or unschedulable resources
+6. NodeNotReady
+7. CrashLoopBackOff
+
+The bare word `pending` is not used as a rule.
+
+## Runbooks and Ingestion
+
+Runbooks are Markdown files in `runbooks/`. Ingestion chunks sections first, splits oversized sections, creates Ollama embeddings, and uses deterministic UUID5 Qdrant point IDs.
+
+Supported types include OOMKilled, CrashLoopBackOff, ImagePullBackOff, Pending, ReadinessProbeFailed, MissingConfig, and NodeNotReady.
+
+## Logging
+
+A `contextvars.ContextVar` carries `incident_id`; a logging filter attaches it to every log record and the context is reset after the request.
+
+## Testing and Evaluation
+
+```bash
+make test
+make test-integration
+make eval
+```
+
+Fast unit tests mock Ollama. Integration tests require live Docker services.
+
+`tests/eval/incidents.jsonl` contains 18 labeled incidents, including vague and Unknown cases. Hit@3 means the expected runbook is among the first three source hits.
+
+## Dependency Management
+
+```bash
+uv add <package>
+uv sync
+```
+
+Dependencies are in `pyproject.toml`; `uv.lock` is committed.
+
+## Phase 3: Kafka Pipeline
+
+Phase 3 decouples processing with Redpanda and Redis while keeping `/diagnose` synchronous.
+
+```text
+POST /incidents → incidents.raw → classifier → incidents.classified
+→ retriever → incidents.retrieved → planner → incidents.planned
+GET /incidents/{id} ← Redis ← API results consumer
+```
+
+### Kafka and Redis Configuration
+
+```dotenv
+KAFKA_BOOTSTRAP=localhost:9092
+REDIS_URL=redis://localhost:6379/0
+MAX_ATTEMPTS=3
+```
+
+Docker Compose uses `redpanda:29092` and `redis://redis:6379/0`.
+
+### Phase 3 Commands
+
+```bash
+make up
+make topics
+make ingest
+make worker-classifier
+make worker-retriever
+make worker-planner
+make dlq
+make lag
+```
+
+### Async API
+
+- `POST /incidents` returns HTTP 202 and publishes the incident.
+- `GET /incidents/{incident_id}` returns `queued`, `classified`, `retrieved`, `done`, or `failed`.
+- Re-submitting the same ID returns `already_submitted` without another publish.
+- Worker failures are retried 3 times, then sent to `incidents.dlq`.
+
+## Dependency Management
