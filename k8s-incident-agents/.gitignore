@@ -5,7 +5,4 @@ __pycache__/
 .vectorstore/
 .pytest_cache/
 .coverage
-docker-compose*.yml
-Dockerfile
-Makefile
 llm-prompts/

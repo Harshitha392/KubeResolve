@@ -24,6 +24,10 @@ configure_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.producer = make_producer()
+    try:
+        results.ping()
+    except Exception as exc:
+        raise RuntimeError("Redis unavailable during API startup") from exc
     stop = threading.Event()
     thread = threading.Thread(target=run_results_consumer, args=(stop,), daemon=True)
     thread.start()
@@ -32,6 +36,7 @@ async def lifespan(app: FastAPI):
     finally:
         stop.set()
         thread.join(timeout=5)
+        app.state.producer.flush(5)
 
 
 app = FastAPI(title="K8s Incident Agents", version="0.1.0", lifespan=lifespan)
@@ -57,6 +62,15 @@ def infrastructure_error(exc: RuntimeError) -> HTTPException:
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready():
+    try:
+        results.ping()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Redis unavailable") from exc
+    return {"status": "ready"}
 
 
 @app.post("/incident", response_model=DiagnosisResponse)
@@ -114,7 +128,11 @@ def submit_incident(incident: Incident, request: Request):
 
 @app.get("/incidents/{incident_id}")
 def get_incident(incident_id: str):
-    doc = results.get(incident_id)
+    try:
+        doc = results.get(incident_id)
+    except Exception as exc:
+        logger.exception("incident status lookup failed")
+        raise HTTPException(status_code=503, detail="Redis unavailable") from exc
     if doc is None:
         raise HTTPException(status_code=404, detail="unknown incident_id")
     return doc

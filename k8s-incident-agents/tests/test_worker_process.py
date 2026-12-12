@@ -43,6 +43,29 @@ def test_failure_retries_then_dlq(monkeypatch):
     assert json.loads(producer.sent[0][2])["stage"] == "planner"
 
 
+def test_publish_failure_does_not_rerun_handler(monkeypatch):
+    monkeypatch.setattr("shared.kafka.time.sleep", lambda seconds: None)
+    calls = []
+
+    class FailingProducer(FakeProducer):
+        def __init__(self):
+            super().__init__()
+            self.attempts = 0
+
+        def flush(self, timeout=None):
+            self.attempts += 1
+            return 1
+
+    def handler(event):
+        calls.append(1)
+        return event
+
+    producer = FailingProducer()
+    process_message(_raw(), "t1", name="retriever", handler=handler, out_topic="out", producer=producer)
+    assert len(calls) == 1
+    assert producer.attempts == settings.max_attempts
+
+
 def test_poison_message_goes_to_dlq():
     producer = FakeProducer()
     process_message(b"not json", "k", name="x", handler=lambda event: event, out_topic="out", producer=producer)

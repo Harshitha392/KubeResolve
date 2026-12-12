@@ -64,7 +64,8 @@ make eval
 
 ## API
 
-- `GET /health`
+- `GET /health` liveness
+- `GET /ready` dependency readiness
 - `POST /diagnose`
 - `POST /incident` compatibility endpoint
 
@@ -157,11 +158,44 @@ make dlq
 make lag
 ```
 
+### Phase 3 Setup
+
+```bash
+make up
+make topics
+make pull-models
+make ingest
+```
+
+Start the API and workers with Docker Compose, or run them locally with `.env` using:
+
+```bash
+make api
+make worker-classifier
+make worker-retriever
+make worker-planner
+```
+
+For local workers, use `KAFKA_BOOTSTRAP=localhost:9092` and `REDIS_URL=redis://localhost:6379/0`.
+
 ### Async API
 
 - `POST /incidents` returns HTTP 202 and publishes the incident.
 - `GET /incidents/{incident_id}` returns `queued`, `classified`, `retrieved`, `done`, or `failed`.
 - Re-submitting the same ID returns `already_submitted` without another publish.
 - Worker failures are retried 3 times, then sent to `incidents.dlq`.
+
+## Prototype Deployment and Capacity
+
+This repository is a deployable mini prototype, not an autoscaling production SaaS:
+
+- Deploy locally with Docker Compose or on a Docker-compatible host.
+- Scale each worker with `docker compose up -d --scale classifier=3 --scale retriever=3 --scale planner=3`.
+- Incident keys use `incident_id`, and topics have 3 partitions, so one incident remains ordered and partitions can be shared.
+- Redis status TTL is 24 hours; Kafka and broker volumes persist state.
+- `/health` is liveness, `/ready` verifies Redis and is suitable for container readiness checks.
+- The prototype has no authentication or public TLS termination. Put it behind an authenticated reverse proxy or add API authentication before internet exposure.
+- The current Compose resources are a laptop/server baseline: 1 Redpanda replica, 1 Redis replica, and one Ollama process. Capacity must be load-tested on the target CPU/GPU.
+- Measured baseline load claims are not included. Report throughput and latency only after a benchmark records submissions/sec, p50/p95/p99 latency, planner concurrency, model hardware, and infrastructure limits.
 
 ## Dependency Management

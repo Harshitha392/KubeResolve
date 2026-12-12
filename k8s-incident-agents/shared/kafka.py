@@ -1,4 +1,6 @@
 import logging
+import signal
+import threading
 import time
 from typing import Callable
 
@@ -86,8 +88,16 @@ def run_worker(*, name: str, in_topic: str, out_topic: str, handler: Callable) -
     producer = make_producer()
     consumer.subscribe([in_topic])
     log.info("%s worker started: %s -> %s", name, in_topic, out_topic)
+    stop = threading.Event()
+
+    def _request_stop(_signum, _frame):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, _request_stop)
+    signal.signal(signal.SIGINT, _request_stop)
+
     try:
-        while True:
+        while not stop.is_set():
             msg = consumer.poll(1.0)
             if msg is None:
                 continue
@@ -98,7 +108,6 @@ def run_worker(*, name: str, in_topic: str, out_topic: str, handler: Callable) -
             key = msg.key().decode() if msg.key() else ""
             process_message(msg.value(), key, name=name, handler=handler, out_topic=out_topic, producer=producer)
             consumer.commit(message=msg, asynchronous=False)
-    except KeyboardInterrupt:
-        pass
     finally:
+        producer.flush(5)
         consumer.close()

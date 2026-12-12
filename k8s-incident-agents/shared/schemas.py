@@ -29,7 +29,7 @@ class IncidentType(str, Enum):
 
 
 class Incident(BaseModel):
-    incident_id: str = Field(default_factory=lambda: uuid4().hex)
+    incident_id: str = Field(default_factory=lambda: uuid4().hex, min_length=1, max_length=128)
     namespace: str
     pod: str
     events: str = ""
