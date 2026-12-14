@@ -7,7 +7,7 @@ WORKDIR /app
 RUN addgroup --system app && adduser --system --ingroup app app
 
 COPY pyproject.toml uv.lock* ./
-RUN uv sync --no-dev
+RUN uv sync --frozen --extra tracing
 
 COPY --chown=app:app . .
 

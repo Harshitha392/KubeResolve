@@ -3,6 +3,7 @@ import json
 from services.agents.state import AgentState
 from shared.llm import chat
 from shared.schemas import IncidentType
+from shared.tracing import captured_text, end_trace, start_trace, trace_span
 
 RULES = [
     (("createcontainerconfigerror", "configmap", "config map", "secret-not-found", "secret not found", "does not exist", "not found"), IncidentType.CONFIG),
@@ -28,18 +29,23 @@ def sanitize_logs(logs: str) -> str:
 def classify(state: AgentState) -> dict:
     inc = state["incident"]
     blob = f"{inc.events}\n{inc.logs}".lower()
+    trace = start_trace(inc.incident_id, "classification-span", {"incident_id": inc.incident_id})
 
-    for keywords, itype in RULES:
-        if any(k in blob for k in keywords):
-            return {"incident_type": itype}
+    with trace_span(trace, "classification", {"method": "pending"}):
+        for keywords, itype in RULES:
+            if any(k in blob for k in keywords):
+                end_trace(trace, {"method": "rule", "incident_type": itype.value, "events": captured_text(inc.events)})
+                return {"incident_type": itype}
 
-    raw = chat(
-        f"Events:\n{inc.events}\n\n"
-        f"<incident_logs>\n{sanitize_logs(inc.logs)}\n</incident_logs>",
-        SYSTEM,
-        json_mode=True,
-    )
-    try:
-        return {"incident_type": IncidentType(json.loads(raw)["incident_type"])}
-    except (ValueError, KeyError, json.JSONDecodeError):
-        return {"incident_type": IncidentType.UNKNOWN}
+        raw = chat(
+            f"Events:\n{inc.events}\n\n"
+            f"<incident_logs>\n{sanitize_logs(inc.logs)}\n</incident_logs>",
+            SYSTEM,
+            json_mode=True,
+        )
+        try:
+            itype = IncidentType(json.loads(raw)["incident_type"])
+        except (ValueError, KeyError, json.JSONDecodeError):
+            itype = IncidentType.UNKNOWN
+        end_trace(trace, {"method": "llm", "incident_type": itype.value})
+        return {"incident_type": itype}

@@ -6,6 +6,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams
 
 from shared.config import settings
+from shared.tracing import captured_text, current_incident_id, end_generation, end_trace, start_generation, start_trace
 
 logger = logging.getLogger(__name__)
 COLLECTION = "k8s_runbooks"
@@ -16,6 +17,14 @@ def get_vectorstore() -> QdrantClient:
 
 
 def embed(text: str) -> list[float]:
+    incident_id = current_incident_id("-")
+    trace = start_trace(incident_id, "ollama-embedding", {"model": settings.embedding_model}) if incident_id != "-" else None
+    generation = start_generation(
+        trace,
+        "embedding",
+        settings.embedding_model,
+        {"text": captured_text(text)},
+    )
     last_error = None
     for attempt in range(2):
         try:
@@ -28,15 +37,23 @@ def embed(text: str) -> list[float]:
             embeddings = response.json().get("embeddings")
             if not embeddings:
                 raise RuntimeError("Ollama returned no embeddings")
-            return embeddings[0]
+            vector = embeddings[0]
+            payload_response = response.json()
+            usage = {
+                "prompt_tokens": payload_response.get("prompt_eval_count", 0),
+                "total_tokens": payload_response.get("prompt_eval_count", 0),
+            }
+            end_generation(generation, {"dimensions": len(vector)}, usage)
+            return vector
         except (httpx.HTTPError, RuntimeError) as exc:
             last_error = exc
             logger.warning("Ollama embedding attempt %d failed", attempt + 1)
             if attempt == 0:
                 time.sleep(1)
-    raise RuntimeError(
-        "Ollama embedding service unavailable; run make pull-models if the model is missing"
-    ) from last_error
+    error = "Ollama embedding service unavailable; run make pull-models if the model is missing"
+    end_generation(generation, error)
+    end_trace(trace, {"status": "error", "error": error}, level="ERROR")
+    raise RuntimeError(error) from last_error
 
 
 def ensure_collection(client: QdrantClient, size: int) -> None:

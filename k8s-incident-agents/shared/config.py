@@ -12,6 +12,14 @@ class Settings(BaseSettings):
     kafka_bootstrap: str = "localhost:9092"
     redis_url: str = "redis://localhost:6379/0"
     max_attempts: int = 3
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_enabled: bool = False
+    langfuse_capture_content: bool = False
+    langfuse_capture_max_chars: int = 4000
+    langfuse_sample_rate: float = 1.0
+    app_release: str = "git"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

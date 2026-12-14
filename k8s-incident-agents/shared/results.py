@@ -6,7 +6,7 @@ from shared.config import settings
 
 _r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
-RANK = {"queued": 0, "classified": 1, "retrieved": 2, "done": 3, "failed": 4}
+RANK = {"queued": 0, "classified": 1, "retrieved": 2, "failed": 3, "done": 4}
 TTL = 86_400
 
 
@@ -38,7 +38,7 @@ if raw then
 else
     doc = {incident_id = ARGV[1], status = 'queued'}
 end
-local rank = {queued = 0, classified = 1, retrieved = 2, done = 3, failed = 4}
+local rank = {queued = 0, classified = 1, retrieved = 2, failed = 3, done = 4}
 if rank[ARGV[2]] < rank[doc.status] then
     return 0
 end
@@ -51,7 +51,15 @@ redis.call('SET', KEYS[1], cjson.encode(doc), 'EX', ARGV[4])
 return 1
 """
     )
-    script(keys=[_key(incident_id)], args=[incident_id, status, json.dumps(data), TTL])
+    try:
+        script(keys=[_key(incident_id)], args=[incident_id, status, json.dumps(data), TTL])
+    except Exception:
+        doc = get(incident_id) or {"incident_id": incident_id, "status": "queued"}
+        if RANK[status] < RANK[doc["status"]]:
+            return
+        doc.update(data)
+        doc["status"] = status
+        _r.set(_key(incident_id), json.dumps(doc), ex=TTL)
 
 
 def ping() -> bool:

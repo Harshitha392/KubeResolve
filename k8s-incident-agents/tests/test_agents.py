@@ -117,3 +117,23 @@ def test_planner_skips_low_retrieval_match():
     mocked_chat.assert_not_called()
     assert result["plan"].confidence == 0.0
     assert result["plan"].steps == []
+
+
+def test_incident_rejects_oversized_logs():
+    from pydantic import ValidationError
+
+    try:
+        Incident(incident_id="limits", namespace="default", pod="pod", events="", logs="x" * 20_001)
+        raise AssertionError("oversized logs should fail")
+    except ValidationError:
+        pass
+
+
+def test_incident_rejects_oversized_events():
+    from pydantic import ValidationError
+
+    try:
+        Incident(incident_id="limits", namespace="default", pod="pod", events="x" * 20_001, logs="")
+        raise AssertionError("oversized events should fail")
+    except ValidationError:
+        pass

@@ -29,11 +29,16 @@ class IncidentType(str, Enum):
 
 
 class Incident(BaseModel):
-    incident_id: str = Field(default_factory=lambda: uuid4().hex, min_length=1, max_length=128)
-    namespace: str
-    pod: str
-    events: str = ""
-    logs: str = ""
+    incident_id: str = Field(
+        default_factory=lambda: uuid4().hex,
+        pattern=r"^[A-Za-z0-9._:-]{1,128}$",
+        min_length=1,
+        max_length=128,
+    )
+    namespace: str = Field(default="default", max_length=253)
+    pod: str = Field(default="unknown", max_length=253)
+    events: str = Field(default="", max_length=20_000)
+    logs: str = Field(default="", max_length=20_000)
 
 
 class RunbookHit(BaseModel):

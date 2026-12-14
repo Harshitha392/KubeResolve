@@ -1,7 +1,7 @@
-.PHONY: up pull-models ingest api test test-integration eval topics worker-classifier worker-retriever worker-planner dlq lag
+.PHONY: up pull-models ingest api test test-integration eval topics worker-classifier worker-retriever worker-planner dlq lag replay-dlq
 
 up:
-	docker compose up -d
+	APP_RELEASE=$$(git rev-parse --short HEAD) docker compose up -d
 
 pull-models:
 	docker compose exec ollama ollama pull nomic-embed-text
@@ -39,3 +39,6 @@ dlq:
 
 lag:
 	docker compose exec redpanda rpk group describe classifier-group retriever-group planner-group
+
+replay-dlq:
+	uv run python -m scripts.replay_dlq

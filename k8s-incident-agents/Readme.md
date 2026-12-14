@@ -2,7 +2,7 @@
 
 A local Kubernetes incident diagnosis service built with FastAPI, LangGraph, Ollama, and Qdrant.
 
-The service classifies pod incidents, retrieves relevant runbook sections, and produces a structured remediation plan. Phase 2.5 hardens the monolithic pipeline before Kafka services are introduced in a later phase.
+The service classifies pod incidents, retrieves relevant runbook sections, and produces a structured remediation plan through either a synchronous API or a decoupled worker pipeline.
 
 ## What It Includes
 
@@ -12,6 +12,8 @@ The service classifies pod incidents, retrieves relevant runbook sections, and p
 - Runtime risk, confidence, and weak-retrieval safeguards
 - FastAPI endpoints and Swagger documentation
 - Unit tests that mock infrastructure and integration tests that require Docker services
+- Decoupled Redpanda worker pipeline with Redis status projection
+- Optional Langfuse tracing correlated by incident ID
 
 ## Requirements
 
@@ -19,6 +21,7 @@ The service classifies pod incidents, retrieves relevant runbook sections, and p
 - uv
 - Docker with Docker Compose
 - Ollama models: `llama3.1:8b` and `nomic-embed-text`
+- Optional: Langfuse public/secret keys and host for distributed tracing
 
 ## Setup
 
@@ -125,9 +128,9 @@ uv sync
 
 Dependencies are in `pyproject.toml`; `uv.lock` is committed.
 
-## Phase 3: Kafka Pipeline
+## Event-Driven Pipeline
 
-Phase 3 decouples processing with Redpanda and Redis while keeping `/diagnose` synchronous.
+The pipeline decouples processing with Redpanda and Redis while keeping `/diagnose` synchronous.
 
 ```text
 POST /incidents → incidents.raw → classifier → incidents.classified
@@ -145,7 +148,7 @@ MAX_ATTEMPTS=3
 
 Docker Compose uses `redpanda:29092` and `redis://redis:6379/0`.
 
-### Phase 3 Commands
+### Commands
 
 ```bash
 make up
@@ -158,7 +161,7 @@ make dlq
 make lag
 ```
 
-### Phase 3 Setup
+### Setup
 
 ```bash
 make up
@@ -185,6 +188,23 @@ For local workers, use `KAFKA_BOOTSTRAP=localhost:9092` and `REDIS_URL=redis://l
 - Re-submitting the same ID returns `already_submitted` without another publish.
 - Worker failures are retried 3 times, then sent to `incidents.dlq`.
 
+## Distributed Tracing
+
+Langfuse tracing is optional and disabled by default. When enabled, `incident_id` is used as the trace ID so synchronous diagnosis and the API, classifier, retriever, planner, projection, retry, and DLQ observations stay correlated.
+
+```dotenv
+LANGFUSE_ENABLED=true
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_HOST=https://cloud.langfuse.com
+LANGFUSE_CAPTURE_CONTENT=false
+LANGFUSE_CAPTURE_MAX_CHARS=4000
+LANGFUSE_SAMPLE_RATE=1.0
+OLLAMA_NUM_PARALLEL=1
+```
+
+Tracing is not a runtime dependency for diagnosis. Missing credentials, an unavailable tracing service, or SDK errors must not alter incident processing results. Tracing data should be flushed during API and worker shutdown.
+
 ## Prototype Deployment and Capacity
 
 This repository is a deployable mini prototype, not an autoscaling production SaaS:
@@ -197,5 +217,15 @@ This repository is a deployable mini prototype, not an autoscaling production Sa
 - The prototype has no authentication or public TLS termination. Put it behind an authenticated reverse proxy or add API authentication before internet exposure.
 - The current Compose resources are a laptop/server baseline: 1 Redpanda replica, 1 Redis replica, and one Ollama process. Capacity must be load-tested on the target CPU/GPU.
 - Measured baseline load claims are not included. Report throughput and latency only after a benchmark records submissions/sec, p50/p95/p99 latency, planner concurrency, model hardware, and infrastructure limits.
+
+## Operational Hardening
+
+- Incident `events` and `logs` are limited to 20,000 characters and oversized API input returns 422.
+- Redis status writes use one Lua script that ranks, merges, and writes atomically.
+- Redis is append-only and persisted with `redis_data`; restarting Redis preserves status records until TTL expiry.
+- Workers touch heartbeat files and have 300-second stop grace periods.
+- API and worker shutdown flushes queued work and tracing observations.
+- The API container runs as non-root.
+- `OLLAMA_NUM_PARALLEL` is configurable and should be set intentionally for shared Ollama capacity.
 
 ## Dependency Management

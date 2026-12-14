@@ -9,13 +9,14 @@ from services.agents.graph import graph
 from services.api.results_consumer import run_results_consumer
 from shared import results
 from shared.events import PipelineEvent
-from shared.kafka import RAW, make_producer, publish
+from shared.kafka import RAW, kafka_ready, make_producer, publish
 from shared.logging import configure_logging, reset_incident_id, set_incident_id
 from shared.schemas import (
     DiagnosisResponse,
     Incident,
     IncidentRequest,
 )
+from shared.tracing import end_trace, flush_tracing, make_traceparent, start_trace, trace_span
 
 logger = logging.getLogger(__name__)
 configure_logging()
@@ -37,19 +38,30 @@ async def lifespan(app: FastAPI):
         stop.set()
         thread.join(timeout=5)
         app.state.producer.flush(5)
+        flush_tracing()
 
 
 app = FastAPI(title="K8s Incident Agents", version="0.1.0", lifespan=lifespan)
 
 
 def run_diagnosis(incident: Incident) -> DiagnosisResponse:
-    out = graph.invoke({"incident": incident})
-    return DiagnosisResponse(
-        incident_id=incident.incident_id,
-        incident_type=out["incident_type"],
-        hits=out["hits"],
-        plan=out["plan"],
-    )
+    trace = start_trace(incident.incident_id, "synchronous-diagnosis", {"mode": "monolith", "execution_path": "sync"}, path="sync")
+    try:
+        with trace_span(trace, "langgraph-pipeline", {"incident_type": "pending"}):
+            out = graph.invoke({"incident": incident})
+        result = DiagnosisResponse(
+            incident_id=incident.incident_id,
+            incident_type=out["incident_type"],
+            hits=out["hits"],
+            plan=out["plan"],
+        )
+        end_trace(trace, result.model_dump(mode="json"))
+        flush_tracing()
+        return result
+    except Exception as exc:
+        end_trace(trace, {"status": "error", "error": str(exc)}, level="ERROR")
+        flush_tracing()
+        raise
 
 
 def infrastructure_error(exc: RuntimeError) -> HTTPException:
@@ -70,6 +82,8 @@ def ready():
         results.ping()
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Redis unavailable") from exc
+    if not kafka_ready():
+        raise HTTPException(status_code=503, detail="Kafka unavailable")
     return {"status": "ready"}
 
 
@@ -107,23 +121,31 @@ def diagnose_incident(incident: Incident):
 
 @app.post("/incidents", status_code=202)
 def submit_incident(incident: Incident, request: Request):
+    trace = start_trace(incident.incident_id, "async-submit", {"topic": RAW})
     try:
         is_new = results.put_queued(incident.incident_id)
         if is_new:
             try:
-                publish(
-                    request.app.state.producer,
-                    RAW,
-                    PipelineEvent(incident=incident),
-                    key=incident.incident_id,
-                )
+                with trace_span(trace, "publish-raw", {"topic": RAW, "incident_id": incident.incident_id}):
+                    publish(
+                        request.app.state.producer,
+                        RAW,
+                        PipelineEvent(incident=incident),
+                        key=incident.incident_id,
+                        headers=make_traceparent(incident.incident_id),
+                    )
             except Exception:
                 results.discard(incident.incident_id)
                 raise
+        status = "queued" if is_new else "already_submitted"
+        end_trace(trace, {"status": status})
+        flush_tracing()
+        return {"incident_id": incident.incident_id, "status": status}
     except Exception as exc:
+        end_trace(trace, {"status": "error", "error": str(exc)}, level="ERROR")
+        flush_tracing()
         logger.exception("submit failed")
         raise HTTPException(status_code=503, detail="Kafka or Redis unavailable") from exc
-    return {"incident_id": incident.incident_id, "status": "queued" if is_new else "already_submitted"}
 
 
 @app.get("/incidents/{incident_id}")

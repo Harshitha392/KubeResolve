@@ -4,6 +4,14 @@ import time
 import httpx
 
 from shared.config import settings
+from shared.tracing import (
+    current_incident_id,
+    end_generation,
+    end_trace,
+    start_generation,
+    start_trace,
+    captured_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +22,15 @@ numbered suggested steps."""
 
 
 def chat(prompt: str, system: str = "", json_mode: bool = False) -> str:
+    incident_id = current_incident_id("-")
+    trace = start_trace(incident_id, "ollama-chat", {"json_mode": json_mode}) if incident_id != "-" else None
+    generation = start_generation(
+        trace,
+        "chat-completion",
+        settings.chat_model,
+        {"system": system, "prompt": prompt, "json_mode": json_mode},
+    )
+
     payload = {
         "model": settings.chat_model,
         "stream": False,
@@ -34,7 +51,16 @@ def chat(prompt: str, system: str = "", json_mode: bool = False) -> str:
                 timeout=300,
             )
             response.raise_for_status()
-            return response.json()["message"]["content"]
+            payload_response = response.json()
+            content = payload_response["message"]["content"]
+            usage = {
+                "prompt_tokens": payload_response.get("prompt_eval_count", 0),
+                "completion_tokens": payload_response.get("eval_count", 0),
+                "total_tokens": payload_response.get("prompt_eval_count", 0) + payload_response.get("eval_count", 0),
+            }
+            end_generation(generation, content, usage)
+            end_trace(trace, {"status": "success"})
+            return content
         except (httpx.HTTPError, KeyError, RuntimeError) as exc:
             last_error = exc
             logger.warning("Ollama chat attempt %d failed", attempt + 1)
@@ -42,12 +68,15 @@ def chat(prompt: str, system: str = "", json_mode: bool = False) -> str:
                 time.sleep(1)
 
     if isinstance(last_error, httpx.HTTPStatusError) and last_error.response.status_code == 404:
-        raise RuntimeError(
-            f"Ollama chat model '{settings.chat_model}' is missing; run make pull-models"
-        ) from last_error
-    raise RuntimeError(
-        "Ollama chat service unavailable; run make pull-models if the model is missing"
-    ) from last_error
+        error = f"Ollama chat model '{settings.chat_model}' is missing; run make pull-models"
+        end_generation(generation, error)
+        end_trace(trace, {"status": "error", "error": error}, level="ERROR")
+        raise RuntimeError(error) from last_error
+
+    error = "Ollama chat service unavailable; run make pull-models if the model is missing"
+    end_generation(generation, error)
+    end_trace(trace, {"status": "error", "error": error}, level="ERROR")
+    raise RuntimeError(error) from last_error
 
 
 async def diagnose(symptom: str, context: str) -> dict:

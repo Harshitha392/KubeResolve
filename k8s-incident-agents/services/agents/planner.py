@@ -5,6 +5,7 @@ from services.agents.state import AgentState
 from shared.config import settings
 from shared.llm import chat
 from shared.schemas import RemediationPlan, RemediationStep
+from shared.tracing import end_trace, score_trace, start_trace
 
 READ_ONLY = {"get", "describe", "logs", "top", "events", "explain"}
 HIGH = {"delete", "drain", "cordon", "taint"}
@@ -68,13 +69,22 @@ def sanitize_logs(logs: str) -> str:
 def plan(state: AgentState) -> dict:
     inc = state["incident"]
     hits = state.get("hits", [])
+    trace = start_trace(inc.incident_id, "planner-span", {"incident_id": inc.incident_id})
 
     if not hits:
-        return {"plan": fallback_plan()}
+        result = fallback_plan()
+        end_trace(trace, {"top_retrieval_score": 0.0, "confidence": 0.0, "fallback": True})
+        score_trace(trace, "top_retrieval_score", 0.0)
+        score_trace(trace, "planner_confidence", 0.0)
+        return {"plan": result}
 
     top_score = max((hit.score for hit in hits), default=0.0)
     if top_score < settings.retrieval_skip_threshold:
-        return {"plan": fallback_plan("Runbook matches did not meet the confidence threshold")}
+        result = fallback_plan("Runbook matches did not meet the confidence threshold")
+        end_trace(trace, {"top_retrieval_score": top_score, "confidence": 0.0, "fallback": True})
+        score_trace(trace, "top_retrieval_score", top_score)
+        score_trace(trace, "planner_confidence", 0.0)
+        return {"plan": result}
 
     runbooks = "\n\n".join(f"[{h.source} / {h.section}]\n{h.text}" for h in hits)
     prompt = (
@@ -101,4 +111,11 @@ def plan(state: AgentState) -> dict:
         result = fallback_plan("Could not retrieve or parse model output")
     except Exception:
         result = fallback_plan("Could not retrieve or parse model output")
+    end_trace(trace, {
+        "top_retrieval_score": top_score,
+        "confidence": result.confidence,
+        "fallback": len(result.steps) == 0,
+    })
+    score_trace(trace, "top_retrieval_score", top_score)
+    score_trace(trace, "planner_confidence", result.confidence)
     return {"plan": result}
